@@ -2,6 +2,9 @@ unit MCPServer.Serializer;
 
 interface
 
+{$R-}
+{$Q-}
+
 uses
   System.SysUtils,
   System.Classes,
@@ -18,17 +21,14 @@ type
     class procedure DeserializeObject(Instance: TObject; const Json: TJSONObject);
     class function DeserializeArray(RttiType: TRttiType; const JsonArray: TJSONArray): TValue;
 
-    // Extracted type conversion methods
     class function ConvertJsonToValue(const JsonValue: TJSONValue; const RttiType: TRttiType): TValue;
     class function ConvertValueToJson(const Value: TValue; const RttiType: TRttiType): TJSONValue;
     class function CreateInstanceFromType(const RttiType: TRttiType): TObject;
 
-    // Array deserialization helpers
     class function DeserializeDynamicArray(const DynArrayType: TRttiDynamicArrayType; const JsonArray: TJSONArray): TValue;
     class function DeserializeGenericList(const ListType: TRttiInstanceType; const JsonArray: TJSONArray): TValue;
     class function FindAddMethod(const ListType: TRttiInstanceType): TRttiMethod;
 
-    // Case-insensitive JSON value lookup
     class function GetJsonValueCaseInsensitive(const Json: TJSONObject; const PropName: string): TJSONValue;
   public
     class constructor Create;
@@ -41,6 +41,9 @@ type
   end;
 
 implementation
+
+{$R-}
+{$Q-}
 
 { TMCPSerializer }
 
@@ -101,6 +104,8 @@ begin
     if not PropValue.IsEmpty then
     begin
       {$WARN UNSAFE_CAST OFF}
+      {$R-}
+      {$Q-}
       RttiProp.SetValue(Instance, PropValue);
       {$WARN UNSAFE_CAST ON}
     end;
@@ -142,16 +147,22 @@ end;
 class function TMCPSerializer.ConvertJsonToValue(const JsonValue: TJSONValue; const RttiType: TRttiType): TValue;
 begin
   Result := TValue.Empty;
-  
+
   if not Assigned(JsonValue) then
     Exit;
-    
+
   case RttiType.TypeKind of
     tkInteger, tkInt64:
-      if JsonValue is TJSONNumber then
-        Result := (JsonValue as TJSONNumber).AsInt64
-      else
-        Result := StrToInt64Def(JsonValue.Value, 0);
+      begin
+        {$R-}{$Q-}
+        if JsonValue is TJSONNumber then
+        begin
+          var DoubleVal := (JsonValue as TJSONNumber).AsDouble;
+          Result := Trunc(DoubleVal);
+        end
+        else
+          Result := StrToInt64Def(JsonValue.Value, 0);
+      end;
         
     tkFloat:
       if JsonValue is TJSONNumber then
@@ -274,18 +285,58 @@ class function TMCPSerializer.DeserializeDynamicArray(const DynArrayType: TRttiD
 begin
   var ElementType := DynArrayType.ElementType;
   var ArrayLength := JsonArray.Count;
-  
+
+  if ArrayLength = 0 then
+  begin
+    Result := TValue.Empty;
+    TValue.Make(nil, DynArrayType.Handle, Result);
+    Exit;
+  end;
+
+  if ElementType.TypeKind = tkUString then
+  begin
+    var StrArray: TArray<string>;
+    SetLength(StrArray, ArrayLength);
+
+    for var I := 0 to ArrayLength - 1 do
+    begin
+      var JsonElement := JsonArray.Items[I];
+      if JsonElement is TJSONString then
+        StrArray[I] := (JsonElement as TJSONString).Value
+      else if Assigned(JsonElement) then
+        StrArray[I] := JsonElement.Value;
+    end;
+
+    Result := TValue.From<TArray<string>>(StrArray);
+    Exit;
+  end;
+
   Result := TValue.Empty;
   TValue.Make(nil, DynArrayType.Handle, Result);
-  DynArraySetLength(PPointer(Result.GetReferenceToRawData)^, Result.TypeInfo, 1, @ArrayLength);
-  
+
+  try
+    {$R-}{$Q-}
+    DynArraySetLength(PPointer(Result.GetReferenceToRawData)^, Result.TypeInfo, 1, @ArrayLength);
+  except
+    on E: ERangeError do
+      raise Exception.CreateFmt('Array allocation failed for type %s: %s', [ElementType.Name, E.Message]);
+  end;
+
   for var I := 0 to ArrayLength - 1 do
   begin
     var JsonElement := JsonArray.Items[I];
     var ElementValue := ConvertJsonToValue(JsonElement, ElementType);
-    
+
     if not ElementValue.IsEmpty then
-      Result.SetArrayElement(I, ElementValue);
+    begin
+      try
+        {$R-}{$Q-}
+        Result.SetArrayElement(I, ElementValue);
+      except
+        on E: ERangeError do
+          raise Exception.CreateFmt('Array element assignment failed at index %d: %s', [I, E.Message]);
+      end;
+    end;
   end;
 end;
 
